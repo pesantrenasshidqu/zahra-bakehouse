@@ -1,0 +1,116 @@
+<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
+<title>Kasir & Dapur | Zahra's Bakehouse</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@700&family=Plus+Jakarta+Sans:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#faf7f2;--ink:#2b1d14;--mut:#6f5e52;--line:#eadfcf;--pri:#9a3412;--ok:#047857}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 'Plus Jakarta Sans',system-ui,sans-serif}
+h1,h2,h3,.num{font-family:Fraunces,serif;margin:0}
+button,input,select{font:inherit;color:inherit;min-height:44px;border:1px solid var(--line);border-radius:10px;background:#fff;padding:8px 14px}
+button{cursor:pointer;font-weight:600}button:disabled{opacity:.5}:focus-visible{outline:3px solid #d97706}
+.pri{background:var(--pri);border-color:var(--pri);color:#fff}.ok{background:var(--ok);border-color:var(--ok);color:#fff}
+#login{max-width:320px;margin:15vh auto;padding:16px;display:grid;gap:12px}
+#app{display:grid;grid-template-columns:220px 1fr;min-height:100vh}
+aside{background:var(--ink);color:#fff;padding:16px;display:flex;flex-direction:column;gap:6px}
+aside button{background:none;border:0;color:#fff;text-align:left}aside .on{background:var(--pri)}
+main{padding:20px;min-width:0;display:grid;gap:16px;align-content:start}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.bar h1{margin-right:auto}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr))}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px;display:grid;gap:8px;align-content:start}
+.num{font-size:28px}.mut{color:var(--mut);font-size:13px}.note{background:#fef3c7;border-radius:8px;padding:6px 10px}
+ul{margin:0;padding:8px 0;list-style:none;border-block:1px dashed var(--line)}
+.kds li{font-size:20px;font-weight:800}
+@media(max-width:760px){#app{grid-template-columns:1fr;align-content:start}aside{flex-direction:row;overflow-x:auto;white-space:nowrap;padding:8px}main{padding:12px}}
+</style></head><body>
+<form id="login"><h1>Zahra's Bakehouse</h1><label for="pin">PIN admin</label><input id="pin" type="password" inputmode="numeric" autocomplete="off" required><button class="pri">Masuk</button><p id="pinMsg" role="alert"></p></form>
+<div id="app" hidden>
+<aside id="nav"></aside>
+<main>
+<div class="bar"><h1 id="title"></h1><span id="mode" class="mut"></span><button id="sound">Aktifkan suara</button><button id="wake">Jaga layar nyala</button><button id="refresh" class="pri">Refresh</button><label><input type="checkbox" id="auto" checked> Otomatis 20 dtk</label></div>
+<p id="status" class="mut" role="status"></p>
+<input id="search" type="search" placeholder="Cari nama atau kode pesanan">
+<div id="view" class="grid"></div>
+<div id="store" class="card" hidden><label>Status toko <select id="toko"><option>Buka</option><option>Pre-Order</option><option>Tutup</option></select></label><label>Catatan antrean <input id="catatan"></label><p class="mut">Hanya tersimpan di perangkat ini. Tidak mengubah situs pembeli.</p></div>
+<div id="demoTools" class="bar" hidden><button id="sim">Simulasikan pesanan baru</button></div>
+</main></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4"></script>
+<script src="assets/js/config.js"></script><script src="assets/js/api.js"></script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),CFG=window.ZB_CONFIG||{};
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const rp=n=>'Rp '+Number(n||0).toLocaleString('id-ID');
+const get=k=>{try{return localStorage.getItem(k)}catch(e){return null}},put=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}};
+const local=location.protocol==='file:'||['localhost','127.0.0.1'].includes(location.hostname)||new URLSearchParams(location.search).has('demo');
+const VIEWS={ringkas:'Ringkasan',bayar:'Verifikasi bayar',dapur:'Dapur',toko:'Status toko'};
+const STEP={proses:['Diproses','Tandai siap'],siap:['Siap','Selesai'],selesai:['Selesai hari ini']};
+let token=get('zb_admin'),demo=false,orders=[],kitchen=[],view='bayar',seen=null,timer,audio,wake,loading=false,channel,db;
+const today=t=>new Date(t).toDateString()===new Date().toDateString();
+const kKey=()=>demo?'zb_dapur_demo':'zb_dapur';
+const loadKitchen=()=>{try{kitchen=(JSON.parse(get(kKey()))||[]).filter(o=>o.step!=='selesai'||today(o.created_at))}catch(e){kitchen=[]}};
+const saveKitchen=()=>put(kKey(),JSON.stringify(kitchen));
+const sample=n=>({id:'demo'+n+Date.now(),code:'ZB-DEMO'+n,name:'Contoh '+n,phone:'080000000000',method:n%2?'delivery':'pickup',address:'Alamat contoh',note:n%2?'Tanpa bawang':'',total:37000,unique_code:100+n,pay_amount:37100+n,created_at:new Date().toISOString(),items:[{name:'Makaroni Bolognese',qty:1}]});
+function beep(){if(navigator.vibrate)navigator.vibrate(200);if(!audio)return;const o=audio.createOscillator();o.frequency.value=880;o.connect(audio.destination);o.start();o.stop(audio.currentTime+.3)}
+function card(o,kds){
+ const items=(o.items||[]).map(i=>`<li>${esc(i.qty)}× ${esc(i.name)}</li>`).join('');
+ const mins=Math.max(0,Math.floor((Date.now()-Date.parse(o.created_at))/60000));
+ const how=o.method==='delivery'?'Diantar':'Ambil sendiri';
+ return `<article class="card ${kds?'kds':''}" data-id="${esc(o.id)}"><h3>${esc(o.code)}</h3><div class="mut">${new Date(o.created_at).toLocaleString('id-ID',{timeZone:'Asia/Jakarta',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}, ${mins} menit lalu. ${how}</div>
+ ${kds?'':`<div class="num">${rp(o.pay_amount)}</div><div class="mut">Pesanan ${rp(o.total)} + kode unik ${esc(o.unique_code||0)}. Belum dibayar.</div><b>${esc(o.name)}, ${esc(o.phone)}</b>${o.method==='delivery'?`<div>${esc(o.address)}</div>`:''}`}
+ <ul>${items}</ul>${o.note?`<div class="note">${esc(o.note)}</div>`:''}
+ ${kds?(o.step==='selesai'?'':`<button class="pri" data-act="next">${STEP[o.step][1]}</button>`):'<button class="ok" data-act="paid">Tandai lunas</button><button data-act="expired">Batalkan</button>'}
+ <button data-act="wa">Chat WhatsApp</button><button data-act="copy">Salin ringkasan</button></article>`}
+function render(){
+ $('nav').innerHTML=Object.entries(VIEWS).map(([k,l])=>`<button data-view="${k}" class="${k===view?'on':''}">${l}${k==='bayar'?' ('+orders.length+')':''}</button>`).join('')+'<button id="out">Keluar</button>';
+ $('title').textContent=VIEWS[view];
+ $('store').hidden=view!=='toko';$('search').hidden=view!=='bayar'&&view!=='dapur';
+ const q=$('search').value.toLowerCase(),hit=o=>(o.name+' '+o.code).toLowerCase().includes(q);
+ let h='';
+ if(view==='ringkas'){h=[['Menunggu pembayaran',orders.length],['Nominal menunggu',rp(orders.reduce((s,o)=>s+o.pay_amount,0))],['Di dapur',kitchen.filter(o=>o.step!=='selesai').length],['Omzet ditandai lunas, pesanan hari ini',rp(kitchen.filter(o=>today(o.created_at)).reduce((s,o)=>s+o.total,0))]].map(([l,v])=>`<div class="card"><span class="mut">${l}</span><span class="num">${v}</span></div>`).join('')+'<p class="mut">Angka dapur dan omzet hanya dari pesanan yang ditandai lunas di perangkat ini.</p>'}
+ if(view==='bayar')h=orders.filter(hit).map(o=>card(o)).join('')||'<p class="mut">Tidak ada pesanan yang menunggu pembayaran.</p>';
+ if(view==='dapur')h=['proses','siap','selesai'].map(s=>{const l=kitchen.filter(o=>o.step===s&&hit(o));return `<section style="display:grid;gap:12px;align-content:start"><h2>${STEP[s][0]} (${l.length})</h2>${l.map(o=>card(o,true)).join('')||'<p class="mut">Kosong</p>'}</section>`}).join('')+'<p class="mut">Papan dapur tersimpan di perangkat ini saja, tidak sinkron ke perangkat lain.</p>';
+ $('view').innerHTML=h}
+async function load(){
+ if(loading||(!demo&&!token))return;loading=true;
+ try{
+  if(!demo){const list=(await ZB_API({action:'admin_list',token})).orders;orders=list}
+  const fresh=seen?orders.filter(o=>!seen.has(o.id)).length:0;
+  seen=new Set([...(seen||[]),...orders.map(o=>o.id)]);
+  if(fresh)beep();
+  $('status').textContent=(fresh?fresh+' pesanan baru masuk. ':'')+'Diperbarui '+new Date().toLocaleTimeString('id-ID');
+  render()
+ }catch(e){if(e.code==='ADMIN_DENIED'){logout();$('pinMsg').textContent=e.message}else $('status').textContent='Gagal memuat: '+(e.fromServer?e.message:'periksa koneksi.')}
+ finally{loading=false}}
+function start(){
+ $('login').hidden=true;$('app').hidden=false;seen=null;loadKitchen();
+ $('mode').textContent=demo?'Mode demo':'Live, QRIS '+CFG.QRIS_MODE;$('demoTools').hidden=!demo;
+ render();load();timer=setInterval(()=>{if($('auto').checked)load()},20000);
+ if(!demo&&window.supabase){db=db||supabase.createClient(CFG.SUPABASE_URL,CFG.SUPABASE_PUBLISHABLE_KEY,{auth:{persistSession:false}});channel=db.channel('admin-orders').on('broadcast',{event:'changed'},load).subscribe()}}
+function logout(){clearInterval(timer);if(channel){db.removeChannel(channel);channel=null}token=null;put('zb_admin',null);orders=[];$('app').hidden=true;$('login').hidden=false}
+$('login').onsubmit=async e=>{e.preventDefault();const pin=$('pin').value.trim();$('pinMsg').textContent='';
+ demo=local&&pin==='1234';
+ try{if(demo)orders=[sample(1),sample(2)];else{token=(await ZB_API({action:'admin_login',pin})).token;put('zb_admin',token)}$('pin').value='';start()}
+ catch(x){$('pinMsg').textContent=x.fromServer?x.message:'Gagal menghubungi server.'}};
+$('nav').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.id==='out')return logout();view=b.dataset.view;$('search').value='';render()};
+$('view').onclick=async e=>{
+ const b=e.target.closest('[data-act]');if(!b)return;
+ const id=b.closest('article').dataset.id,act=b.dataset.act,o=(view==='dapur'?kitchen:orders).find(x=>x.id===id);if(!o)return;
+ if(act==='wa'){const n=String(o.phone).replace(/\D/g,'').replace(/^0/,'62').replace(/^8/,'628');open('https://wa.me/'+n+'?text='+encodeURIComponent(`Halo ${o.name}, ini Zahra's Bakehouse soal pesanan ${o.code}.`),'_blank','noopener');return}
+ if(act==='copy'){const t=[o.code,o.name+' ('+o.phone+')',...(o.items||[]).map(i=>i.qty+'x '+i.name),o.method==='delivery'?'Diantar: '+o.address:'Ambil sendiri',o.note,'Total: '+rp(o.pay_amount)].filter(Boolean).join('\n');try{await navigator.clipboard.writeText(t);$('status').textContent='Ringkasan disalin.'}catch(x){prompt('Salin teks ini:',t)}return}
+ if(act==='next'){o.step=o.step==='proses'?'siap':'selesai';saveKitchen();return render()}
+ if(!confirm(act==='paid'?`Uang ${rp(o.pay_amount)} sudah masuk di mutasi QRIS?`:`Batalkan pesanan ${o.code}?`))return;
+ b.disabled=true;
+ try{
+  if(!demo){const r=await ZB_API({action:'admin_set',token,id,status:act});if(r.status!==act)throw Object.assign(new Error('Status pesanan sekarang: '+r.status),{fromServer:true})}
+  if(act==='paid'&&!kitchen.some(k=>k.id===id)){kitchen.push({...o,step:'proses'});saveKitchen()}
+  orders=orders.filter(x=>x.id!==id);render();$('status').textContent=o.code+(act==='paid'?' lunas, masuk ke Dapur.':' dibatalkan.')
+ }catch(x){b.disabled=false;$('status').textContent='Gagal menyimpan: '+(x.fromServer?x.message:'periksa koneksi.')}};
+$('refresh').onclick=load;$('search').oninput=render;
+$('sound').onclick=()=>{const A=window.AudioContext||window.webkitAudioContext;if(!A)return;audio=audio||new A();audio.resume();beep();$('sound').textContent='Suara aktif (tes)'};
+$('wake').onclick=async()=>{try{if(wake&&!wake.released){await wake.release();$('wake').textContent='Jaga layar nyala'}else{wake=await navigator.wakeLock.request('screen');$('wake').textContent='Layar dijaga nyala'}}catch(e){$('wake').textContent='Tidak didukung'}};
+$('sim').onclick=()=>{orders=[sample(Math.floor(Math.random()*90)+3),...orders];load()};
+$('toko').value=get('zb_toko')||'Buka';$('catatan').value=get('zb_catatan')||'';
+$('toko').onchange=e=>put('zb_toko',e.target.value);$('catatan').oninput=e=>put('zb_catatan',e.target.value);
+if(token)start();
+</script>
+</body></html>
