@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Dapur Admin | Zahra's Bakehouse</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@600;700&family=Nunito+Sans:wght@400;600;800&display=swap" rel="stylesheet">
+<style type="text/tailwindcss">
+  body { font-family: 'Nunito Sans', sans-serif; @apply bg-[#FAF7F2] text-[#2B1D14]; }
+  h1, h2, .angka { font-family: 'Fraunces', serif; }
+  .btn { @apply rounded-lg px-3 py-2 text-sm font-extrabold border border-[#2B1D14]/20 bg-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#B45309] disabled:opacity-50; }
+  .utama { @apply bg-[#9A3412] text-white border-[#9A3412]; }
+  .hijau { @apply bg-[#10B981] text-[#052e21] border-[#10B981]; }
+  .isian { @apply w-full rounded-lg border border-[#2B1D14]/20 bg-white px-3 py-2; }
+  .struk { @apply bg-white border border-[#2B1D14]/15 border-t-4 border-dashed rounded-b-xl p-4; border-top-color: #B45309; }
+</style>
+</head>
+<body class="min-h-screen">
+
+<section id="layarPin" class="min-h-screen grid place-items-center p-4">
+  <div class="struk w-full max-w-xs space-y-3">
+    <h1 class="text-2xl">Zahra's Bakehouse</h1>
+    <label for="pin" class="block text-sm">Masukkan PIN admin</label>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="off" class="isian text-center text-xl tracking-widest">
+    <button id="btnMasuk" class="btn utama w-full">Masuk</button>
+    <p id="pesanPin" class="text-sm text-[#9A3412]" role="alert"></p>
+    <p id="infoDemo" class="text-xs opacity-70" hidden>Mode uji lokal: PIN 1234</p>
+  </div>
+</section>
+
+<main id="app" class="max-w-6xl mx-auto p-3 sm:p-5 space-y-4" hidden>
+  <header class="flex flex-wrap items-center gap-2">
+    <h1 class="text-2xl mr-auto">Dapur Zahra's <span id="mode" class="text-xs rounded-full px-2 py-1 bg-amber-100 align-middle"></span></h1>
+    <button id="btnSuara" class="btn">Aktifkan suara</button>
+    <button id="btnLayar" class="btn">Jaga layar nyala</button>
+    <button id="btnRefresh" class="btn utama">Refresh</button>
+    <label class="text-sm flex items-center gap-1"><input type="checkbox" id="auto" checked> Otomatis 20 dtk</label>
+    <button id="btnKeluar" class="btn">Keluar</button>
+  </header>
+
+  <p id="status" class="text-sm" role="status"></p>
+
+  <section id="metrik" class="grid grid-cols-2 lg:grid-cols-4 gap-2"></section>
+
+  <section class="struk grid sm:grid-cols-[12rem_1fr] gap-2">
+    <label class="text-sm font-extrabold">Status toko
+      <select id="toko" class="isian mt-1"><option>Buka</option><option>Pre-Order</option><option>Tutup</option></select>
+    </label>
+    <label class="text-sm font-extrabold">Catatan antrean
+      <input id="catatan" class="isian mt-1" placeholder="Contoh: pizza antre 30 menit">
+    </label>
+    <p class="text-xs opacity-70 sm:col-span-2">Catatan ini hanya tersimpan di perangkat ini. Tidak mengubah situs pembeli.</p>
+  </section>
+
+  <input id="cari" type="search" class="isian" placeholder="Cari nama pembeli atau kode pesanan">
+  <nav id="tab" class="flex gap-2 overflow-x-auto pb-1"></nav>
+  <section id="daftar" class="grid md:grid-cols-2 xl:grid-cols-3 gap-3"></section>
+
+  <div id="alatDemo" class="flex flex-wrap gap-2" hidden>
+    <button id="btnSimulasi" class="btn">Simulasikan pesanan baru</button>
+    <button id="btnContoh" class="btn">Muat ulang data contoh</button>
+  </div>
+</main>
+
+<script src="assets/js/config.js" onerror="window.ZB_GAGAL = true"></script>
+<script>
+'use strict';
+const CFG = window.ZB_CONFIG || {};
+
+/* SAMBUNGAN SUPABASE. Sesuaikan dengan fungsi (RPC) di database Anda.
+   PIN wajib diperiksa di dalam fungsi tersebut, bukan di browser.
+   admin_list_orders(p_pin)                  -> array pesanan
+   admin_update_order(p_pin, p_id, p_action) -> true; p_action: lunas | siap | selesai */
+const RPC = { list: 'admin_list_orders', update: 'admin_update_order' };
+
+const lokal = location.protocol === 'file:' || ['localhost', '127.0.0.1', ''].includes(location.hostname);
+const bolehDemo = lokal || new URLSearchParams(location.search).has('demo');
+const adaBackend = Boolean(CFG.SUPABASE_URL && CFG.SUPABASE_PUBLISHABLE_KEY);
+
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const rp = n => 'Rp' + Number(n || 0).toLocaleString('id-ID');
+const simpan = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+const ambil = k => { try { return localStorage.getItem(k); } catch { return null; } };
+
+const TAB = { baru: 'Baru / belum bayar', proses: 'Lunas & diproses', siap: 'Siap / diantar', selesai: 'Selesai' };
+let pin = '', demo = false, pesanan = [], aktif = 'baru', dikenal = null;
+let audio = null, kunciLayar = null, mauLayar = false, sedangMuat = false, timer;
+
+/* Menyeragamkan nama kolom. Tambahkan nama kolom Anda di sini bila berbeda. */
+function normal(r) {
+  let item = r.items || r.order_items || [];
+  if (typeof item === 'string') { try { item = JSON.parse(item); } catch { item = [{ name: item }]; } }
+  const s = String(r.status || '').toLowerCase();
+  const lunas = r.paid === true || r.payment_status === 'paid' || ['lunas','paid','proses','diproses','siap','diantar','selesai'].includes(s);
+  const tahap = ['selesai','done'].includes(s) ? 'selesai' : ['siap','diantar','ready'].includes(s) ? 'siap' : lunas ? 'proses' : 'baru';
+  return {
+    id: r.id, kode: r.order_code || r.code || r.id,
+    waktu: new Date(r.created_at || Date.now()),
+    nama: r.customer_name || r.name || '-', wa: r.customer_phone || r.phone || r.whatsapp || '',
+    metode: /antar|deliv/i.test(r.delivery_method || r.method || '') ? 'Antar' : 'Ambil Sendiri',
+    alamat: r.address || '', catatan: r.notes || r.note || '',
+    item: (Array.isArray(item) ? item : []).map(i => ({ nama: i.name || i.product_name || '-', qty: i.qty || i.quantity || 1, catatan: i.note || i.notes || '' })),
+    total: Number(r.total_amount ?? r.total ?? 0), unik: Number(r.unique_code || 0),
+    lunas, tahap
+  };
+}
+
+async function rpc(nama, isi) {
+  const res = await fetch(CFG.SUPABASE_URL.replace(/\/$/, '') + '/rest/v1/rpc/' + nama, {
+    method: 'POST',
+    headers: { apikey: CFG.SUPABASE_PUBLISHABLE_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify(isi)
+  });
+  if (!res.ok) throw new Error(res.status === 404 ? 'Fungsi ' + nama + ' belum ada di Supabase.' : 'Supabase menolak permintaan (' + res.status + '). Periksa PIN dan izin fungsi.');
+  return res.json();
+}
+
+function contoh() {
+  const buat = (n, nama, status, total, unik, item, metode) => ({ id: 'demo' + n, order_code: 'ZB-DEMO' + n, customer_name: nama, phone: '080000000000', status, total, unique_code: unik, items: item, method: metode, created_at: new Date(Date.now() - n * 7e5).toISOString() });
+  return [
+    buat(1, 'Contoh Rina', 'baru', 65123, 123, [{ name: 'Pizza panjang', qty: 1, note: 'Tanpa bawang' }], 'antar'),
+    buat(2, 'Contoh Dedi', 'proses', 50000, 0, [{ name: 'Makaroni bolognese', qty: 2 }], 'ambil'),
+    buat(3, 'Contoh Sari', 'siap', 35000, 0, [{ name: 'Makaroni and cheese', qty: 1, note: 'Keju ekstra' }], 'ambil'),
+    buat(4, 'Contoh Budi', 'selesai', 70000, 0, [{ name: 'Pizza panjang', qty: 1 }], 'antar')
+  ].map(normal);
+}
+
+function bunyi() {
+  if (!audio) return;
+  audio.resume();
+  [880, 1175, 880].forEach((f, i) => {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + i * 0.22;
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0.35, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+    o.connect(g).connect(audio.destination);
+    o.start(t); o.stop(t + 0.2);
+  });
+}
+
+function terima(data) {
+  const baru = dikenal ? data.filter(p => !dikenal.has(p.id)) : [];
+  dikenal = new Set([...(dikenal || []), ...data.map(p => p.id)]);
+  pesanan = data.sort((a, b) => a.waktu - b.waktu);
+  render();
+  if (baru.length) { bunyi(); $('status').textContent = baru.length + ' pesanan baru masuk.'; }
+}
+
+async function muat() {
+  if (sedangMuat) return;
+  sedangMuat = true;
+  const sesi = pin;
+  try {
+    if (demo) terima(pesanan);
+    else {
+      const data = await rpc(RPC.list, { p_pin: pin });
+      if (!Array.isArray(data)) throw new Error('Jawaban Supabase bukan daftar pesanan.');
+      if (sesi !== pin) return;
+      terima(data.map(normal));
+    }
+    if (!$('status').textContent.includes('baru masuk')) $('status').textContent = 'Diperbarui ' + new Date().toLocaleTimeString('id-ID');
+  } finally { sedangMuat = false; }
+}
+const segarkan = () => muat().catch(e => $('status').textContent = 'Gagal memuat: ' + e.message);
+
+function render() {
+  const hariIni = new Date().toDateString();
+  const kartu = [
+    ['Pesanan masuk hari ini', pesanan.filter(p => p.waktu.toDateString() === hariIni).length],
+    ['Perlu cek QRIS', pesanan.filter(p => p.tahap === 'baru').length],
+    ['Sedang diproses', pesanan.filter(p => p.tahap === 'proses').length],
+    ['Omzet lunas hari ini', rp(pesanan.filter(p => p.lunas && p.waktu.toDateString() === hariIni).reduce((a, p) => a + p.total, 0))]
+  ];
+  $('metrik').innerHTML = kartu.map(([l, v]) => `<div class="struk"><div class="text-xs">${l}</div><div class="angka text-2xl">${v}</div></div>`).join('');
+  $('tab').innerHTML = Object.entries(TAB).map(([k, l]) => `<button class="btn whitespace-nowrap ${k === aktif ? 'utama' : ''}" data-tab="${k}">${l} (${pesanan.filter(p => p.tahap === k).length})</button>`).join('');
+
+  const q = $('cari').value.trim().toLowerCase();
+  const tampil = pesanan.filter(p => q ? (p.nama + ' ' + p.kode).toLowerCase().includes(q) : p.tahap === aktif);
+  $('daftar').innerHTML = tampil.map(p => `
+    <article class="struk space-y-2" data-id="${esc(p.id)}">
+      <div class="flex justify-between gap-2">
+        <h2 class="text-lg">${esc(p.kode)}</h2>
+        <span class="self-start text-xs font-extrabold rounded-full px-2 py-1 ${p.lunas ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}">${p.lunas ? 'Lunas' : 'Belum lunas'}, ${TAB[p.tahap]}</span>
+      </div>
+      <p class="text-sm">${p.waktu.toLocaleString('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}, <b>${p.metode}</b></p>
+      <p><b>${esc(p.nama)}</b><br><span class="text-sm">${esc(p.wa)}</span></p>
+      ${p.alamat ? `<p class="text-sm">${esc(p.alamat)}</p>` : ''}
+      <ul class="border-y border-dashed py-2">${p.item.map(i => `<li>${esc(i.qty)}× ${esc(i.nama)}${i.catatan ? `<div class="text-sm text-[#9A3412]">Catatan: ${esc(i.catatan)}</div>` : ''}</li>`).join('')}</ul>
+      ${p.catatan ? `<p class="text-sm text-[#9A3412]">Catatan pesanan: ${esc(p.catatan)}</p>` : ''}
+      <p class="angka text-xl">${rp(p.total)} ${p.unik ? `<span class="text-xs">termasuk kode unik ${esc(p.unik)}</span>` : ''}</p>
+      <div class="grid grid-cols-2 gap-2">
+        <button class="btn hijau" data-aksi="lunas" ${p.lunas ? 'disabled' : ''}>Tandai lunas</button>
+        <button class="btn" data-aksi="siap" ${p.tahap !== 'proses' ? 'disabled' : ''}>${p.metode === 'Antar' ? 'Siap diantar' : 'Siap diambil'}</button>
+        <button class="btn utama col-span-2" data-aksi="selesai" ${p.tahap !== 'siap' ? 'disabled' : ''}>Selesai</button>
+        <button class="btn" data-aksi="wa">Chat WA</button>
+        <button class="btn" data-aksi="salin">Salin ringkasan</button>
+      </div>
+    </article>`).join('') || '<p class="opacity-70">Tidak ada pesanan di sini.</p>';
+}
+
+const ringkas = p => [`Pesanan ${p.kode} (${p.metode})`, `Nama: ${p.nama} (${p.wa})`, p.alamat && `Alamat: ${p.alamat}`,
+  ...p.item.map(i => `- ${i.qty}x ${i.nama}${i.catatan ? ' (' + i.catatan + ')' : ''}`),
+  p.catatan && `Catatan: ${p.catatan}`, `Total: ${rp(p.total)} (${p.lunas ? 'lunas' : 'belum lunas'})`].filter(Boolean).join('\n');
+
+$('daftar').onclick = async e => {
+  const tombol = e.target.closest('[data-aksi]');
+  if (!tombol) return;
+  const aksi = tombol.dataset.aksi;
+  const p = pesanan.find(x => String(x.id) === tombol.closest('article').dataset.id);
+  if (!p) return;
+  if (aksi === 'wa') {
+    const no = String(p.wa).replace(/\D/g, '').replace(/^0/, '62').replace(/^8/, '628');
+    if (!no) { $('status').textContent = 'Nomor WA pembeli kosong.'; return; }
+    window.open(`https://wa.me/${no}?text=${encodeURIComponent(`Halo ${p.nama}, ini Zahra's Bakehouse soal pesanan ${p.kode}.`)}`, '_blank', 'noopener');
+    return;
+  }
+  if (aksi === 'salin') {
+    try { await navigator.clipboard.writeText(ringkas(p)); $('status').textContent = 'Ringkasan ' + p.kode + ' disalin.'; }
+    catch { window.prompt('Salin teks ini:', ringkas(p)); }
+    return;
+  }
+  if (aksi === 'lunas' && !window.confirm(`Uang ${rp(p.total)} sudah masuk di mutasi QRIS?`)) return;
+  tombol.disabled = true;
+  try {
+    if (!demo && await rpc(RPC.update, { p_pin: pin, p_id: p.id, p_action: aksi }) !== true) throw new Error('Pesanan tidak berubah.');
+    const terbaru = pesanan.find(x => x.id === p.id) || p;
+    if (aksi === 'lunas') { terbaru.lunas = true; if (terbaru.tahap === 'baru') terbaru.tahap = 'proses'; }
+    else terbaru.tahap = aksi;
+    $('status').textContent = p.kode + ' diperbarui.';
+  } catch (err) { $('status').textContent = 'Gagal menyimpan: ' + err.message; }
+  render();
+};
+
+async function masuk() {
+  const isi = $('pin').value.trim();
+  if (!isi) return;
+  demo = bolehDemo && isi === '1234';
+  if (!demo && !adaBackend) { $('pesanPin').textContent = 'config.js belum terbaca atau belum lengkap.'; return; }
+  pin = isi; dikenal = null; pesanan = demo ? contoh() : [];
+  $('btnMasuk').disabled = true;
+  try {
+    await muat();
+    $('pin').value = ''; $('pesanPin').textContent = '';
+    $('layarPin').hidden = true; $('app').hidden = false;
+    $('alatDemo').hidden = !demo;
+    $('mode').textContent = demo ? 'Demo' : 'Live' + (CFG.QRIS_MODE ? ', QRIS ' + CFG.QRIS_MODE : '');
+    clearInterval(timer);
+    timer = setInterval(() => { if ($('auto').checked) segarkan(); }, 20000);
+  } catch (e) { pin = ''; $('pesanPin').textContent = e.message; }
+  $('btnMasuk').disabled = false;
+}
+
+async function kunci() {
+  try {
+    kunciLayar = await navigator.wakeLock.request('screen');
+    $('btnLayar').textContent = 'Layar dijaga nyala';
+    kunciLayar.onrelease = () => $('btnLayar').textContent = mauLayar ? 'Layar belum terjaga' : 'Jaga layar nyala';
+  } catch { $('btnLayar').textContent = 'Jaga layar tidak didukung'; }
+}
+
+$('btnMasuk').onclick = masuk;
+$('pin').onkeydown = e => { if (e.key === 'Enter') masuk(); };
+$('btnKeluar').onclick = () => location.reload();
+$('btnRefresh').onclick = segarkan;
+$('cari').oninput = render;
+$('tab').onclick = e => { const t = e.target.closest('[data-tab]'); if (t) { aktif = t.dataset.tab; $('cari').value = ''; render(); } };
+$('btnSuara').onclick = () => {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) { $('btnSuara').textContent = 'Suara tidak didukung'; return; }
+  audio = audio || new AC(); bunyi();
+  $('btnSuara').textContent = 'Suara aktif (tes)';
+};
+$('btnLayar').onclick = () => {
+  mauLayar = !mauLayar;
+  if (mauLayar) kunci(); else kunciLayar?.release();
+};
+document.addEventListener('visibilitychange', () => { if (mauLayar && document.visibilityState === 'visible') kunci(); });
+$('btnSimulasi').onclick = () => {
+  const p = contoh()[0], n = Date.now().toString().slice(-4);
+  aktif = 'baru';
+  terima([...pesanan, { ...p, id: 'sim' + Date.now(), kode: 'ZB-SIM' + n, waktu: new Date() }]);
+};
+$('btnContoh').onclick = () => { dikenal = null; terima(contoh()); };
+
+$('toko').value = ambil('zb_toko') || 'Buka';
+$('catatan').value = ambil('zb_catatan') || '';
+$('toko').onchange = e => simpan('zb_toko', e.target.value);
+$('catatan').oninput = e => simpan('zb_catatan', e.target.value);
+$('infoDemo').hidden = !bolehDemo;
+</script>
+</body>
+</html>
