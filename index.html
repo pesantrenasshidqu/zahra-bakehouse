@@ -1,0 +1,58 @@
+<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script src="https://cdn.tailwindcss.com/3.4.17"></script><style type="text/tailwindcss">input,select{@apply border border-stone-300 rounded-lg px-3 py-2 w-full}button{@apply rounded-lg px-4 py-2 font-semibold disabled:opacity-50}.main{@apply bg-[#5B1E3F] text-white}.card{@apply bg-white border border-stone-200 rounded-xl p-4}</style>
+<title>Zahra's Bakehouse</title></head><body class="bg-stone-50 text-stone-900">
+<header class="main p-4 flex flex-wrap justify-between items-center gap-2"><h1 class="text-2xl font-serif font-bold">Zahra's Bakehouse</h1><span id="badge" class="bg-amber-300 text-stone-900 rounded-full px-3 py-1 text-sm font-semibold"></span></header>
+<main class="max-w-xl mx-auto p-4 space-y-4">
+ <div id="menu" class="space-y-2">Memuat menu…</div>
+ <form id="form" class="card space-y-3">
+  <input id="name" placeholder="Nama pemesan" required maxlength="60">
+  <input id="note" placeholder="Catatan pesanan (opsional)" maxlength="200">
+  <select id="method"><option value="cashier">Bayar di kasir</option><option value="qris">QRIS</option></select>
+  <div id="qris" hidden class="space-y-2"><img src="qris.png" alt="QRIS Zahra's Bakehouse" class="max-w-64 mx-auto"><label class="block text-sm">Unggah bukti bayar<input id="proof" type="file" accept="image/*"></label></div>
+  <p class="text-xl font-bold">Total <span id="total">Rp0</span></p>
+  <p id="msg" class="text-red-700" role="alert"></p>
+  <button id="send" class="main w-full">Kirim pesanan</button>
+ </form>
+ <div id="receipt" class="card border-dashed border-2" hidden></div>
+</main>
+<script src="config.js"></script>
+<script>
+const meja = new URLSearchParams(location.search).get('meja');
+const table = /^[1-9]\d?$/.test(meja) ? +meja : null;
+const where = table ? `Dine-In • Meja ${table}` : 'Takeaway / Online';
+$('#badge').textContent = where;
+let menu = [], cart = {};
+const total = () => $('#total').textContent = rp(menu.reduce((s, m) => s + m.price * (cart[m.id]?.qty || 0), 0));
+rpc('zb_get_menu').then(d => {
+  menu = d;
+  $('#menu').innerHTML = d.map(m => `<div class="card" data-id="${m.id}"><div class="flex justify-between items-center gap-2"><div><b>${esc(m.name)}</b><div>${rp(m.price)}</div></div><input type="number" min="0" max="50" value="0" class="qty !w-20" aria-label="Jumlah ${esc(m.name)}"></div><input class="memo mt-2 text-sm" maxlength="100" placeholder="Catatan, mis. less ice"></div>`).join('');
+}).catch(e => $('#menu').textContent = e.message);
+$('#menu').oninput = e => {
+  const c = e.target.closest('[data-id]');
+  cart[c.dataset.id] = { qty: Math.min(50, Math.max(0, parseInt(c.querySelector('.qty').value) || 0)), note: c.querySelector('.memo').value };
+  total();
+};
+$('#method').onchange = e => { $('#qris').hidden = e.target.value !== 'qris'; $('#proof').required = !$('#qris').hidden; };
+async function shrink(file) {
+  const img = await createImageBitmap(file), k = Math.min(1, 1000 / Math.max(img.width, img.height));
+  const c = Object.assign(document.createElement('canvas'), { width: img.width * k, height: img.height * k });
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', .7);
+}
+$('#form').onsubmit = async e => {
+  e.preventDefault();
+  const items = Object.entries(cart).filter(([, v]) => v.qty).map(([id, v]) => ({ id: +id, ...v }));
+  if (!items.length) return $('#msg').textContent = 'Isi jumlah minimal satu menu.';
+  $('#send').disabled = true; $('#msg').textContent = '';
+  try {
+    const method = $('#method').value;
+    const o = await rpc('zb_create_order', { p: { name: $('#name').value, note: $('#note').value, table, method, items, proof: method === 'qris' ? await shrink($('#proof').files[0]) : null } });
+    const url = ZB_CONFIG.APPS_SCRIPT_URL;
+    if (url) fetch(url, { method: 'POST', mode: 'no-cors', body: JSON.stringify(o) }).catch(() => {});
+    $('#menu').hidden = $('#form').hidden = true;
+    $('#receipt').hidden = false;
+    $('#receipt').innerHTML = `<p>Nomor order</p><p class="text-5xl font-bold">#${o.id}</p><p>${where}, ${esc(o.customer_name)}</p><hr class="my-3">${o.items.map(i => `<p>${i.qty}× ${esc(i.name)} (${rp(i.price * i.qty)})${i.note ? `<br><i>Catatan: ${esc(i.note)}</i>` : ''}</p>`).join('')}${o.note ? `<p>Catatan pesanan: ${esc(o.note)}</p>` : ''}<hr class="my-3"><p class="font-bold">Total ${rp(o.total)}</p><p>${method === 'qris' ? 'QRIS: menunggu verifikasi kasir' : 'Belum lunas, silakan bayar di kasir'} (${o.payment_status})</p><button class="main mt-3" onclick="location.reload()">Pesan lagi</button>`;
+    scrollTo(0, 0);
+  } catch (err) { $('#msg').textContent = err.message; }
+  $('#send').disabled = false;
+};
+</script></body></html>
