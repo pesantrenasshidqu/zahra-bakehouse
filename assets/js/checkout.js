@@ -59,14 +59,15 @@
       if (isLive) {
         order = (await api({ action: 'create', request_id: requestId(body), ...body })).order;
       } else {
-        const code = DEFAULT_MODE === 'static' ? 101 + Math.floor(Math.random() * 399) : 0;
         order = {
           id: uuid(), code: 'DEMO-' + Date.now().toString().slice(-6), mode: DEFAULT_MODE, status: 'pending',
-          total: total(), unique_code: code, pay_amount: total() + code,
+          total: total(), unique_code: 0, pay_amount: total(),
           qr_string: 'DEMO ZAHRA BAKEHOUSE - BUKAN QRIS PEMBAYARAN',
           expires_at: new Date(Date.now() + 15 * 60e3).toISOString()
         };
       }
+      order.unique_code = 0;
+      order.pay_amount = order.total;
       order.items = summary;
       order.customer = body.customer;
       store.set('zb_order', order);
@@ -95,8 +96,6 @@
     return [
       "Halo Zahra's Bakehouse, saya sudah membayar pesanan " + order.code + (isLive ? '' : ' (DEMO)') + '.',
       ...order.items.map(i => '- ' + i.qty + 'x ' + i.name),
-      'Subtotal: ' + rupiah(order.total),
-      order.unique_code ? 'Kode unik: ' + rupiah(order.unique_code) : '',
       'Total transfer: ' + rupiah(order.pay_amount),
       'Nama: ' + c.name,
       c.method === 'delivery' ? 'Diantar ke: ' + c.address : 'Ambil sendiri',
@@ -122,7 +121,7 @@
     updateResume();
   }
 
-  // QRIS statis: gambar tetap + nominal berkode unik, diverifikasi penjual.
+  // QRIS statis: gambar tetap + nominal pas sesuai total pesanan, diverifikasi penjual.
   function showStatic() {
     const img = $('#static-qr');
     img.hidden = !isLive;
@@ -130,7 +129,7 @@
     $('#static-demo').hidden = isLive;
     $('#save-qr').hidden = !isLive;
     $('#static-amount').textContent = rupiah(order.pay_amount);
-    $('#static-breakdown').textContent = 'Pesanan ' + rupiah(order.total) + ' + kode unik ' + rupiah(order.unique_code) + ' (untuk verifikasi)';
+    $('#static-breakdown').textContent = 'Total pesanan ' + rupiah(order.total);
     $('#copy-amount').textContent = 'Salin Nominal';
     $('#paid-wa').href = waLink(confirmText());
     watch();
