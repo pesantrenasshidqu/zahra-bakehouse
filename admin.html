@@ -47,7 +47,8 @@ const STEP={proses:['Diproses','Tandai siap'],siap:['Siap','Selesai'],selesai:['
 let token=get('zb_admin'),demo=false,orders=[],kitchen=[],view='bayar',seen=null,timer,audio,wake,loading=false,channel,db;
 const today=t=>new Date(t).toDateString()===new Date().toDateString();
 const kKey=()=>demo?'zb_dapur_demo':'zb_dapur';
-const loadKitchen=()=>{try{kitchen=(JSON.parse(get(kKey()))||[]).filter(o=>o.step!=='selesai'||today(o.created_at))}catch(e){kitchen=[]}};
+const normalizeKitchen=list=>(list||[]).map(o=>({...o,step:o.step||o.kitchen_step||'proses'})).filter(o=>o.step!=='selesai'||today(o.created_at));
+const loadKitchen=()=>{try{kitchen=normalizeKitchen(JSON.parse(get(kKey()))||[])}catch(e){kitchen=[]}};
 const saveKitchen=()=>put(kKey(),JSON.stringify(kitchen));
 const sample=n=>({id:'demo'+n+Date.now(),code:'ZB-DEMO'+n,name:'Contoh '+n,phone:'080000000000',method:n%2?'delivery':'pickup',address:'Alamat contoh',note:n%2?'Tanpa bawang':'',total:37000,unique_code:100+n,pay_amount:37100+n,created_at:new Date().toISOString(),items:[{name:'Makaroni Bolognese',qty:1}]});
 function beep(){if(navigator.vibrate)navigator.vibrate(200);if(!audio)return;const o=audio.createOscillator();o.frequency.value=880;o.connect(audio.destination);o.start();o.stop(audio.currentTime+.3)}
@@ -66,19 +67,23 @@ function render(){
  $('store').hidden=view!=='toko';$('search').hidden=view!=='bayar'&&view!=='dapur';
  const q=$('search').value.toLowerCase(),hit=o=>(o.name+' '+o.code).toLowerCase().includes(q);
  let h='';
- if(view==='ringkas'){h=[['Menunggu pembayaran',orders.length],['Nominal menunggu',rp(orders.reduce((s,o)=>s+o.pay_amount,0))],['Di dapur',kitchen.filter(o=>o.step!=='selesai').length],['Omzet ditandai lunas, pesanan hari ini',rp(kitchen.filter(o=>today(o.created_at)).reduce((s,o)=>s+o.total,0))]].map(([l,v])=>`<div class="card"><span class="mut">${l}</span><span class="num">${v}</span></div>`).join('')+'<p class="mut">Angka dapur dan omzet hanya dari pesanan yang ditandai lunas di perangkat ini.</p>'}
+ if(view==='ringkas'){h=[['Menunggu pembayaran',orders.length],['Nominal menunggu',rp(orders.reduce((s,o)=>s+o.pay_amount,0))],['Di dapur',kitchen.filter(o=>o.step!=='selesai').length],['Omzet lunas, pesanan hari ini',rp(kitchen.filter(o=>today(o.created_at)).reduce((s,o)=>s+o.total,0))]].map(([l,v])=>`<div class="card"><span class="mut">${l}</span><span class="num">${v}</span></div>`).join('')+`<p class="mut">${demo?'Mode demo: data lokal perangkat ini.':'Data dapur dan omzet tersinkronisasi lewat server.'}</p>`}
  if(view==='bayar')h=orders.filter(hit).map(o=>card(o)).join('')||'<p class="mut">Tidak ada pesanan yang menunggu pembayaran.</p>';
- if(view==='dapur')h=['proses','siap','selesai'].map(s=>{const l=kitchen.filter(o=>o.step===s&&hit(o));return `<section style="display:grid;gap:12px;align-content:start"><h2>${STEP[s][0]} (${l.length})</h2>${l.map(o=>card(o,true)).join('')||'<p class="mut">Kosong</p>'}</section>`}).join('')+'<p class="mut">Papan dapur tersimpan di perangkat ini saja, tidak sinkron ke perangkat lain.</p>';
+ if(view==='dapur')h=['proses','siap','selesai'].map(s=>{const l=kitchen.filter(o=>o.step===s&&hit(o));return `<section style="display:grid;gap:12px;align-content:start"><h2>${STEP[s][0]} (${l.length})</h2>${l.map(o=>card(o,true)).join('')||'<p class="mut">Kosong</p>'}</section>`}).join('')+`<p class="mut">${demo?'Mode demo: papan dapur tersimpan di perangkat ini.':'Papan dapur tersinkronisasi lintas perangkat.'}</p>`;
  $('view').innerHTML=h}
 async function load(){
  if(loading||(!demo&&!token))return;loading=true;
  try{
-  if(!demo){const list=(await ZB_API({action:'admin_list',token})).orders;orders=list}
-  const fresh=seen?orders.filter(o=>!seen.has(o.id)).length:0;
-  seen=new Set([...(seen||[]),...orders.map(o=>o.id)]);
-  if(fresh)beep();
-  $('status').textContent=(fresh?fresh+' pesanan baru masuk. ':'')+'Diperbarui '+new Date().toLocaleTimeString('id-ID');
-  render()
+ if(!demo){
+  const res=await ZB_API({action:'admin_list',token});
+  orders=res.orders||[];
+  if(Array.isArray(res.kitchen_orders)){kitchen=normalizeKitchen(res.kitchen_orders);saveKitchen()}
+ }
+ const fresh=seen?orders.filter(o=>!seen.has(o.id)).length:0;
+ seen=new Set([...(seen||[]),...orders.map(o=>o.id)]);
+ if(fresh)beep();
+ $('status').textContent=(fresh?fresh+' pesanan baru masuk. ':'')+'Diperbarui '+new Date().toLocaleTimeString('id-ID');
+ render()
  }catch(e){if(e.code==='ADMIN_DENIED'){logout();$('pinMsg').textContent=e.message}else $('status').textContent='Gagal memuat: '+(e.fromServer?e.message:'periksa koneksi.')}
  finally{loading=false}}
 function start(){
@@ -97,12 +102,20 @@ $('view').onclick=async e=>{
  const id=b.closest('article').dataset.id,act=b.dataset.act,o=(view==='dapur'?kitchen:orders).find(x=>x.id===id);if(!o)return;
  if(act==='wa'){const n=String(o.phone).replace(/\D/g,'').replace(/^0/,'62').replace(/^8/,'628');open('https://wa.me/'+n+'?text='+encodeURIComponent(`Halo ${o.name}, ini Zahra's Bakehouse soal pesanan ${o.code}.`),'_blank','noopener');return}
  if(act==='copy'){const t=[o.code,o.name+' ('+o.phone+')',...(o.items||[]).map(i=>i.qty+'x '+i.name),o.method==='delivery'?'Diantar: '+o.address:'Ambil sendiri',o.note,'Total: '+rp(o.pay_amount)].filter(Boolean).join('\n');try{await navigator.clipboard.writeText(t);$('status').textContent='Ringkasan disalin.'}catch(x){prompt('Salin teks ini:',t)}return}
- if(act==='next'){o.step=o.step==='proses'?'siap':'selesai';saveKitchen();return render()}
+ if(act==='next'){
+  const nextStep=o.step==='proses'?'siap':'selesai';
+  b.disabled=true;
+  try{
+   if(!demo)await ZB_API({action:'admin_kitchen_step',token,id:o.id,step:nextStep});
+   o.step=nextStep;saveKitchen();render();$('status').textContent=o.code+' → '+STEP[nextStep][0]+'.'
+  }catch(x){b.disabled=false;$('status').textContent='Gagal ubah tahap dapur: '+(x.fromServer?x.message:'periksa koneksi.')}
+  return
+ }
  if(!confirm(act==='paid'?`Uang ${rp(o.pay_amount)} sudah masuk di mutasi QRIS?`:`Batalkan pesanan ${o.code}?`))return;
  b.disabled=true;
  try{
   if(!demo){const r=await ZB_API({action:'admin_set',token,id,status:act});if(r.status!==act)throw Object.assign(new Error('Status pesanan sekarang: '+r.status),{fromServer:true})}
-  if(act==='paid'&&!kitchen.some(k=>k.id===id)){kitchen.push({...o,step:'proses'});saveKitchen()}
+  if(act==='paid'&&!kitchen.some(k=>k.id===id)){kitchen.unshift({...o,step:'proses'});saveKitchen()}
   orders=orders.filter(x=>x.id!==id);render();$('status').textContent=o.code+(act==='paid'?' lunas, masuk ke Dapur.':' dibatalkan.')
  }catch(x){b.disabled=false;$('status').textContent='Gagal menyimpan: '+(x.fromServer?x.message:'periksa koneksi.')}};
 $('refresh').onclick=load;$('search').oninput=render;
